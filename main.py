@@ -1,50 +1,73 @@
-# Step 1: Import Libraries and Load the Model
+import os
+import re
+
 import numpy as np
-import tensorflow as tf
-from tensorflow.keras.datasets import imdb
-from tensorflow.keras.preprocessing import sequence
-from tensorflow.keras.models import load_model
-
-# Load the IMDB dataset word index
-word_index = imdb.get_word_index()
-reverse_word_index = {value: key for key, value in word_index.items()}
-
-# Load the pre-trained model with ReLU activation
-model = load_model('simple_rnn_imdb.h5')
-
-# Step 2: Helper Functions
-# Function to decode reviews
-def decode_review(encoded_review):
-    return ' '.join([reverse_word_index.get(i - 3, '?') for i in encoded_review])
-
-# Function to preprocess user input
-def preprocess_text(text):
-    words = text.lower().split()
-    encoded_review = [word_index.get(word, 2) + 3 for word in words]
-    padded_review = sequence.pad_sequences([encoded_review], maxlen=500)
-    return padded_review
-
-
 import streamlit as st
-## streamlit app
-# Streamlit app
-st.title('IMDB Movie Review Sentiment Analysis')
-st.write('Enter a movie review to classify it as positive or negative.')
+from tensorflow.keras.datasets import imdb
+from tensorflow.keras.models import load_model
+from tensorflow.keras.preprocessing import sequence
 
-# User input
-user_input = st.text_area('Movie Review')
+MAX_LEN = 500
+MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "simple_rnn_imdb.h5")
 
-if st.button('Classify'):
+st.set_page_config(page_title="IMDB Sentiment Analysis", page_icon="🎬", layout="centered")
 
-    preprocessed_input=preprocess_text(user_input)
 
-    ## MAke prediction
-    prediction=model.predict(preprocessed_input)
-    sentiment='Positive' if prediction[0][0] > 0.5 else 'Negative'
+@st.cache_resource(show_spinner="Loading model...")
+def load_assets():
+    model = load_model(MODEL_PATH)
+    word_index = imdb.get_word_index()
+    try:
+        vocab_size = int(model.layers[0].input_dim)
+    except Exception:
+        vocab_size = 10000
+    return model, word_index, vocab_size
 
-    # Display the result
-    st.write(f'Sentiment: {sentiment}')
-    st.write(f'Prediction Score: {prediction[0][0]}')
-else:
-    st.write('Please enter a movie review.')
 
+model, word_index, VOCAB_SIZE = load_assets()
+
+
+def preprocess(text: str) -> np.ndarray:
+    words = re.findall(r"[a-z']+", text.lower())
+    encoded = []
+    for w in words:
+        idx = word_index.get(w)
+        token = idx + 3 if idx is not None else 2
+        if token >= VOCAB_SIZE:
+            token = 2
+        encoded.append(token)
+    return sequence.pad_sequences([encoded], maxlen=MAX_LEN)
+
+
+def predict(text: str) -> float:
+    return float(model.predict(preprocess(text), verbose=0)[0][0])
+
+
+st.title("🎬 IMDB Movie Review Sentiment Analysis")
+st.write("Type a movie review and a Simple RNN trained on the IMDB dataset will tell you if it sounds positive or negative.")
+
+review = st.text_area(
+    "Your review",
+    value="This movie was fantastic! The acting was great and the story kept me hooked.",
+    height=150,
+)
+
+if st.button("Classify", type="primary"):
+    if not review.strip():
+        st.warning("Enter a review first.")
+    else:
+        score = predict(review)
+        positive = score > 0.5
+        confidence = score if positive else 1 - score
+        if positive:
+            st.success("Positive 😊")
+        else:
+            st.error("Negative 😞")
+        st.progress(min(max(confidence, 0.0), 1.0))
+        st.caption(f"Model score: {score:.3f} (above 0.5 is positive). Confidence: {confidence:.0%}")
+
+with st.expander("How it works"):
+    st.write(
+        "The review is lowercased and tokenized, each word is mapped to an integer with the IMDB word index, "
+        f"the sequence is padded to {MAX_LEN} tokens, and the Simple RNN outputs a score between 0 and 1."
+    )
